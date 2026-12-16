@@ -4145,5 +4145,119 @@
       if (el) app.onEditSlotClick(el);
     }, true);
   </script>
+<!-- ===== LIVE SHARE (Firebase) ===== -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<style>
+  body.viewer-mode .no-print, body.viewer-mode header, body.viewer-mode #empty-state,
+  body.viewer-mode .swiss-quick-btn, body.viewer-mode .match-quick-actions { display: none !important; }
+  body.viewer-mode main { max-width: 100% !important; }
+  body.viewer-mode #view-matches [onclick] { pointer-events: none; }
+</style>
+<script>
+(() => {
+  // GANTI dengan config dari Firebase Console > Project settings > Your apps
+  const firebaseConfig = {
+    apiKey: 'AIzaSyBDu8QSAOyMc1wxjwUGeMiKUXT39m7WVqM',
+    authDomain: 'bracket-fe34b.firebaseapp.com',
+    databaseURL: 'https://bracket-fe34b-default-rtdb.firebaseio.com',
+    projectId: 'bracket-fe34b',
+    appId: '1:611550361873:web:9c4f78a6e8adab4dc2b4b0'
+  };
+
+  const params = new URLSearchParams(location.search);
+  const viewId = params.get('live');
+  const ROOM_KEY = 'bracketflow_live_room';
+  const ready = window.firebase && !firebaseConfig.apiKey.startsWith('ISI_');
+  if (ready) firebase.initializeApp(firebaseConfig);
+  const ref = id => firebase.database().ref('live/' + id);
+
+  const redraw = () => requestAnimationFrame(() => {
+    app.drawSeConnectors();
+    if (app.state?.format === 'swiss_esports' && app.activeStage === 'swiss') app.drawSwissConnectors();
+  });
+  window.addEventListener('resize', redraw);
+
+  if (viewId) {
+    // PENONTON: hanya membaca, tidak menyentuh data lokal
+    app.saveState = () => {};
+    document.addEventListener('DOMContentLoaded', () => {
+      document.body.classList.add('viewer-mode');
+      const zoom = parseFloat(params.get('zoom'));
+      if (zoom) document.body.style.zoom = zoom;
+      app.state = null;
+      app.render();
+      if (!ready) return app.showToast('Firebase belum diisi.', 'error');
+      ref(viewId).on('value', snap => {
+        const data = snap.val();
+        app.state = data?.state ? JSON.parse(data.state) : null;
+        if (data) { app.activeStage = data.stage; app.activeTab = data.tab; }
+        app.render();
+        redraw();
+      }, () => app.showToast('Tidak bisa memuat siaran.', 'error'));
+    });
+    return;
+  }
+
+  // OPERATOR: kirim setiap perubahan tampilan
+  let room = localStorage.getItem(ROOM_KEY);
+  let last = '', timer;
+
+  const publish = () => {
+    if (!ready || !room || !firebase.auth().currentUser) return;
+    const payload = {
+      state: app.state ? JSON.stringify(app.state) : '',
+      stage: app.activeStage || 'swiss',
+      tab: app.activeTab || 'matches'
+    };
+    const next = JSON.stringify(payload);
+    if (next === last) return;
+    last = next;
+    ref(room).set(payload).catch(() => { last = ''; app.showToast('Gagal mengirim siaran.', 'error'); });
+  };
+
+  const originalRender = app.render.bind(app);
+  app.render = (...args) => {
+    originalRender(...args);
+    clearTimeout(timer);
+    timer = setTimeout(publish, 250);
+  };
+
+  const share = async () => {
+    if (!ready) return app.showToast('Isi firebaseConfig dulu.', 'error');
+    try {
+      if (!firebase.auth().currentUser) {
+        await firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider());
+      }
+    } catch (e) {
+      return app.showToast('Login gagal.', 'error');
+    }
+    if (!room) {
+      room = crypto.randomUUID().slice(0, 8);
+      localStorage.setItem(ROOM_KEY, room);
+    }
+    last = '';
+    publish();
+    const url = location.origin + location.pathname + '?live=' + room;
+    try {
+      await navigator.clipboard.writeText(url);
+      app.showToast('Link penonton disalin.', 'success');
+    } catch (e) {
+      window.prompt('Salin link penonton:', url);
+    }
+  };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Bagikan live';
+    btn.className = 'px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-400 text-slate-950';
+    btn.onclick = share;
+    document.getElementById('btn-new-setup').parentElement.prepend(btn);
+    if (ready) firebase.auth().onAuthStateChanged(publish);
+  });
+})();
+</script>
 </body>
 </html>
