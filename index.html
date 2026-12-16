@@ -285,6 +285,10 @@
       background: rgba(251,191,36,.22); color: var(--sw-amber); border: 1px solid rgba(251,191,36,.45); transition: background .15s, color .15s; }
     .sw-action:hover:not(:disabled) { background: #fbbf24; color: #0b1220; }
     .sw-action:disabled { opacity: .45; cursor: not-allowed; }
+    .edit-mode [data-edit] { cursor: pointer; outline: 1.5px dashed rgba(251,191,36,.9); outline-offset: -2px; transition: background .12s; }
+    .edit-mode [data-edit]:hover { background: rgba(251,191,36,.2) !important; }
+    .edit-mode [data-edit][data-pick] { outline: 2px solid #fbbf24; background: rgba(251,191,36,.34) !important; box-shadow: 0 0 0 3px rgba(251,191,36,.25); }
+    .edit-mode #view-matches .swiss-quick-btn, .edit-mode #view-matches .match-quick-actions { display: none; }
     @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
   </style>
 </head>
@@ -1192,12 +1196,20 @@
 
       init() {
         this.initTheme();
-        // Selalu mulai dari halaman utama. Data lama tetap tersimpan di localStorage
-        // dan dapat dibuka kembali melalui fitur impor JSON.
-        this.state = null;
-        this.activeTab = 'matches';
-        this.activeStage = 'swiss';
-        this.matchFilter = 'all';
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          try {
+            const parsed = JSON.parse(saved);
+            if (parsed && parsed.name && Array.isArray(parsed.participants)) {
+              this.state = parsed;
+            }
+          } catch (e) {
+            console.warn('Invalid saved state:', e);
+          }
+        }
+        if (!this.state) {
+          this.initDefaultTournament();
+        }
         this.onFormatChange();
         this.render();
       }
@@ -2359,41 +2371,9 @@
         this.showToast('Skor direset.', 'info');
       }
 
-      getGroupStagePlayoffTeams() {
-        if (!this.state || this.state.format !== 'group_stage' || !Array.isArray(this.state.groups)) return [];
-        const ptsCfg = this.state.pointsConfig || { win: 3, draw: 1, loss: 0 };
-        const perGroup = Math.max(1, this.state.groupQualifyCount || 2);
-        const rankedGroups = this.state.groups.map(grp => {
-          const teams = grp.teamIds.map(id => this.state.participants.find(p => p.id === id)).filter(Boolean);
-          const matches = this.state.matches.filter(m => m.groupId === grp.id);
-          return this.computeSwissStandings(teams, matches, false, 3, 3, ptsCfg)
-            .slice(0, perGroup)
-            .map((row, idx) => ({ ...row, groupName: grp.name, groupRank: idx + 1 }));
-        });
-        // Seed diselang-seling berdasarkan peringkat grup: semua juara grup,
-        // lalu runner-up, dan seterusnya.
-        const selected = [];
-        for (let rank = 0; rank < perGroup; rank++) {
-          rankedGroups.forEach(rows => { if (rows[rank]) selected.push(rows[rank]); });
-        }
-        return selected.map((row, idx) => ({
-          id: row.id, name: row.name, logo: row.logo || '', seed: idx + 1,
-          sourceGroup: row.groupName, groupRank: row.groupRank
-        }));
-      }
-
       openPlayoffModal() {
         if (!this.state) return;
-        const isGroupStage = this.state.format === 'group_stage';
-        const groupEligible = isGroupStage ? this.getGroupStagePlayoffTeams() : [];
-        if (isGroupStage) {
-          const unfinished = this.state.matches.filter(m => !m.completed && !m.isBye);
-          if (unfinished.length) {
-            this.showToast('Selesaikan semua pertandingan grup sebelum membuat Playoff.', 'info');
-            return;
-          }
-        }
-        const n = isGroupStage ? groupEligible.length : this.state.participants.length;
+        const n = this.state.participants.length;
         const cfg = this.state.playoffConfig || {};
         let auto = Math.min(8, n);
         if (this.state.format === 'swiss_esports') {
@@ -2403,8 +2383,7 @@
         }
         const inp = document.getElementById('playoff-qualifiers-count');
         inp.max = n;
-        inp.value = Math.max(2, Math.min(n, isGroupStage ? n : (this.state.playoff?.qualifiersCount || cfg.count || auto)));
-        inp.disabled = isGroupStage;
+        inp.value = Math.max(2, Math.min(n, this.state.playoff?.qualifiersCount || cfg.count || auto));
         document.getElementById('playoff-third-place').checked = this.state.playoff ? this.state.playoff.includeThirdPlace !== false : cfg.thirdPlace !== false;
         this.updatePlayoffHint();
         const modal = document.getElementById('playoff-modal');
@@ -2417,12 +2396,7 @@
         const el = document.getElementById('playoff-plan-hint');
         if (!el || !this.state) return;
         const k = parseInt(document.getElementById('playoff-qualifiers-count').value, 10);
-        if (this.state.format === 'group_stage') {
-          const perGroup = this.state.groupQualifyCount || 2;
-          el.textContent = `Top ${perGroup} dari setiap grup (${k} tim) akan masuk bagan Playoff. Seed diurutkan juara grup, runner-up, dan seterusnya.`;
-        } else {
-          el.textContent = k >= 2 ? this.describePlayoffPlan(k, this.state.participants.length) : 'Minimal 2 tim.';
-        }
+        el.textContent = k >= 2 ? this.describePlayoffPlan(k, this.state.participants.length) : 'Minimal 2 tim.';
       }
 
       hidePlayoffModal() {
@@ -2433,18 +2407,10 @@
 
       confirmStartPlayoff() {
         if (!this.state) return;
-        const isGroupStage = this.state.format === 'group_stage';
-        const groupTeams = isGroupStage ? this.getGroupStagePlayoffTeams() : [];
-        const count = isGroupStage
-          ? groupTeams.length
-          : Math.max(2, Math.min(this.state.participants.length, parseInt(document.getElementById('playoff-qualifiers-count').value, 10) || 8));
+        const count = Math.max(2, Math.min(this.state.participants.length, parseInt(document.getElementById('playoff-qualifiers-count').value, 10) || 8));
         const include3rd = document.getElementById('playoff-third-place').checked;
         const hasPlayed = (this.state.playoff?.matches || []).some(m => m.completed && !m.isBye);
         if (hasPlayed && !confirm('Playoff sudah punya hasil pertandingan. Membuat ulang akan menghapus hasil tersebut. Lanjutkan?')) return;
-        if (isGroupStage && this.state.matches.some(m => !m.completed && !m.isBye)) {
-          this.showToast('Selesaikan semua pertandingan grup sebelum membuat Playoff.', 'info');
-          return;
-        }
         const isEsports = this.state.format === 'swiss_esports';
 
         const standings = this.computeSwissStandings(
@@ -2461,14 +2427,12 @@
           ? [...qualifiedPool, ...standings.filter(s => s.status !== 'QUALIFIED')]
           : standings;
 
-        const topTeams = isGroupStage
-          ? groupTeams
-          : ordered.slice(0, Math.min(count, ordered.length)).map((row, idx) => ({
-              id: row.id,
-              name: row.name,
-              logo: row.logo || '',
-              seed: idx + 1
-            }));
+        const topTeams = ordered.slice(0, Math.min(count, ordered.length)).map((row, idx) => ({
+          id: row.id,
+          name: row.name,
+          logo: row.logo || '',
+          seed: idx + 1
+        }));
 
         if (topTeams.length < 2) {
           this.showToast('Minimal 2 tim untuk Playoff.', 'error');
@@ -2790,6 +2754,152 @@
         });
       }
 
+      // ===== Edit posisi manual (semua format) =====
+      editAttr(m, side, stage) {
+        if (!this.editMode || !this.isEditableSlot(m, side, stage)) return '';
+        const tok = `${m.id}|${side}|${stage}`;
+        return `data-edit="${tok}"${this.editPick === tok ? ' data-pick="1"' : ''}`;
+      }
+
+      isEditableSlot(m, side, stage) {
+        if (!this.state) return false;
+        const id = side === 1 ? m.team1Id : m.team2Id;
+        if (!id) return false;
+        const fmt = this.state.format;
+        if (stage === 'playoff' || fmt === 'single_elim' || fmt === 'double_elim') {
+          if (m.bracket === 'LOWER' || m.bracket === 'GRAND_FINAL' || m.bracket === 'THIRD_PLACE') return false;
+          if (m.round !== 1) return false;
+          if (m.isBye && m.winnerId !== id) return false;
+          return true;
+        }
+        if (fmt === 'swiss_esports' || fmt === 'swiss_standard') {
+          return m.round === this.state.currentRound && !m.completed && !m.isBye;
+        }
+        return !m.isBye;
+      }
+
+      toggleEditMode() {
+        this.editMode = !this.editMode;
+        this.editPick = null;
+        document.body.classList.toggle('edit-mode', this.editMode);
+        let bar = document.getElementById('edit-banner');
+        if (!bar) {
+          bar = document.createElement('div');
+          bar.id = 'edit-banner';
+          bar.className = 'fixed bottom-4 left-1/2 -translate-x-1/2 z-50 hidden items-center gap-3 px-4 py-2.5 rounded-2xl bg-amber-400 text-slate-950 shadow-2xl text-xs font-bold max-w-[92vw]';
+          document.body.appendChild(bar);
+        }
+        const fmt = this.state?.format;
+        const hint = (fmt === 'single_elim' || fmt === 'double_elim' || this.activeStage === 'playoff')
+          ? 'Hanya Ronde 1 dan sebelum ada match selesai.'
+          : (fmt === 'swiss_esports' || fmt === 'swiss_standard')
+            ? 'Hanya match ronde aktif yang belum dimainkan.'
+            : 'Bisa menukar tim antar grup selama belum ada hasil.';
+        bar.innerHTML = `<span>MODE EDIT POSISI · klik satu tim, lalu klik tim lain untuk menukar. ${hint}</span>
+          <button type="button" onclick="app.toggleEditMode()" class="px-2.5 py-1 rounded-lg bg-slate-950 text-amber-300 font-mono text-[10px] font-extrabold">SELESAI</button>`;
+        bar.classList.toggle('hidden', !this.editMode);
+        bar.classList.toggle('flex', this.editMode);
+        this.render();
+      }
+
+      onEditSlotClick(el) {
+        const tok = el.getAttribute('data-edit');
+        if (!this.editPick) {
+          this.editPick = tok;
+          document.querySelectorAll('[data-pick]').forEach(e => e.removeAttribute('data-pick'));
+          el.setAttribute('data-pick', '1');
+          return;
+        }
+        if (this.editPick === tok) {
+          this.editPick = null;
+          el.removeAttribute('data-pick');
+          return;
+        }
+        const [idA, sideA, stA] = this.editPick.split('|');
+        const [idB, sideB, stB] = tok.split('|');
+        this.editPick = null;
+        const A = this.findMatchById(idA, stA), B = this.findMatchById(idB, stB);
+        if (!A || !B || stA !== stB) { this.render(); return; }
+        if (this.swapTeamSlots(A, Number(sideA), B, Number(sideB), stA)) {
+          this.saveState();
+          this.showToast('Posisi tim ditukar.', 'success');
+        }
+        this.render();
+      }
+
+      swapTeamSlots(A, sa, B, sb, stage) {
+        const fmt = this.state.format;
+        const tA = sa === 1 ? A.team1Id : A.team2Id, tB = sb === 1 ? B.team1Id : B.team2Id;
+        if (!tA || !tB || tA === tB) return false;
+        if (stage === 'playoff' || fmt === 'single_elim' || fmt === 'double_elim') return this.reseedElimination(stage, A, sa, B, sb);
+        if (fmt === 'swiss_esports' || fmt === 'swiss_standard') {
+          const open = (m) => m.round === this.state.currentRound && !m.completed && !m.isBye;
+          if (!open(A) || !open(B)) { this.showToast('Hanya match ronde aktif yang belum dimainkan yang bisa diubah.', 'info'); return false; }
+          if (sa === 1) A.team1Id = tB; else A.team2Id = tB;
+          if (sb === 1) B.team1Id = tA; else B.team2Id = tA;
+          [A, B].forEach(m => { m.score1 = null; m.score2 = null; m.winnerId = null; });
+          return true;
+        }
+        return this.relabelSwap(tA, tB);
+      }
+
+      // Grup / round robin: tukar dua tim di seluruh jadwal (termasuk pindah antar grup)
+      relabelSwap(idA, idB) {
+        const list = this.state.matches;
+        if (list.some(m => m.completed && !m.isBye && [m.team1Id, m.team2Id].some(x => x === idA || x === idB))) {
+          this.showToast('Salah satu tim sudah punya hasil match. Reset skornya dulu.', 'info');
+          return false;
+        }
+        const sw = (x) => x === idA ? idB : (x === idB ? idA : x);
+        list.forEach(m => { m.team1Id = sw(m.team1Id); m.team2Id = sw(m.team2Id); m.winnerId = sw(m.winnerId); });
+        (this.state.groups || []).forEach(g => { g.teamIds = (g.teamIds || []).map(sw); });
+        return true;
+      }
+
+      // Single/Double elimination & playoff: tukar seed lalu susun ulang bagan (bo/venue dipertahankan)
+      reseedElimination(stage, A, sa, B, sb) {
+        const list = this.getActiveMatchesArray(stage);
+        if (list.some(m => m.completed && !m.isBye)) {
+          this.showToast('Posisi hanya bisa diubah sebelum ada match selesai. Reset skor dulu.', 'info');
+          return false;
+        }
+        const isDE = stage !== 'playoff' && this.state.format === 'double_elim';
+        const r1 = list.filter(m => m.round === 1 && (isDE ? m.bracket === 'UPPER' : m.bracket !== 'THIRD_PLACE')).sort((a, b) => a.matchNum - b.matchNum);
+        const ia = r1.indexOf(A) * 2 + (sa - 1), ib = r1.indexOf(B) * 2 + (sb - 1);
+        if (r1.indexOf(A) < 0 || r1.indexOf(B) < 0) return false;
+        const size = r1.length * 2;
+        let order = [1, 2];
+        while (order.length < size) { const t = order.length * 2; order = order.flatMap(x => [x, t + 1 - x]); }
+        const slotTeam = [];
+        r1.forEach((m, i) => {
+          slotTeam[i * 2] = m.team1Id && !(m.isBye && m.winnerId !== m.team1Id) ? m.team1Id : null;
+          slotTeam[i * 2 + 1] = m.team2Id && !(m.isBye && m.winnerId !== m.team2Id) ? m.team2Id : null;
+        });
+        [slotTeam[ia], slotTeam[ib]] = [slotTeam[ib], slotTeam[ia]];
+        const seedTeams = new Array(size).fill(null);
+        slotTeam.forEach((id, i) => { seedTeams[order[i] - 1] = id; });
+        const n = seedTeams.filter(Boolean).length;
+        const teams = seedTeams.slice(0, n).map(id => id && this.getParticipantById(id));
+        if (teams.some(t => !t)) return false;
+        const defaultBo = this.state.defaultBo || 'BO3';
+        const fresh = isDE
+          ? this.generateDoubleEliminationMatches(teams, defaultBo)
+          : this.generateSingleEliminationMatches(teams, list.some(m => m.bracket === 'THIRD_PLACE'), defaultBo, stage === 'playoff' ? 'playoff' : 'main');
+        const old = new Map(list.map(m => [`${m.bracket}|${m.round}|${m.matchNum}`, m]));
+        fresh.forEach(m => {
+          const o = old.get(`${m.bracket}|${m.round}|${m.matchNum}`);
+          if (o) { m.bo = o.bo; m.venue = o.venue; }
+        });
+        list.length = 0;
+        list.push(...fresh);
+        if (stage !== 'playoff') {
+          const rest = this.state.participants.filter(p => !teams.includes(p));
+          this.state.participants = [...teams, ...rest];
+          this.state.participants.forEach((p, i) => { if ('seed' in p) p.seed = i + 1; });
+        }
+        return true;
+      }
+
       // Acak ulang lawan untuk match ronde aktif yang belum dimainkan (tetap dalam pool rekor/poin yang sama, hindari rematch)
       shuffleSwissPairings() {
         if (!this.state) return;
@@ -2967,7 +3077,7 @@
           const flt = rec && rec !== m.recordPool ? `<span class="sw-float" title="Naik/turun dari pool ${rec} karena jumlah tim ganjil">${rec}</span>` : '';
           const btn = canEdit ? `<button type="button" class="swiss-quick-btn sw-win-btn" title="Menangkan ${escapeHTML(t?.name || 'tim')}" onclick="event.stopPropagation(); app.quickWinMatch('${m.id}', ${idx}, 'swiss')">MENANG</button>` : '';
           return `
-            <div class="sw-team ${won ? 'is-win' : ''} ${lost ? 'is-lose' : ''}">
+            <div ${isByeSlot ? '' : this.editAttr(m, idx, 'swiss')} class="sw-team ${won ? 'is-win' : ''} ${lost ? 'is-lose' : ''}">
               ${this.renderLogoBadgeHTML(t, 'w-5 h-5 text-[9px]')}
               <span class="sw-name" title="${escapeHTML(isByeSlot ? 'BYE' : (t?.name || 'TBD'))}">${escapeHTML(isByeSlot ? 'BYE · otomatis menang' : (t?.name || 'TBD'))}</span>
               ${flt}${btn}
@@ -3149,7 +3259,7 @@
           if (m.isBye) {
             const t = this.getParticipantById(m.winnerId);
             if (!t) return `<div class="se-slot"></div>`;
-            return `<div class="se-slot"><div id="se-m-${m.id}" class="se-bye" title="${escapeHTML(t.name)} lolos otomatis ke ronde berikutnya">
+            return `<div class="se-slot"><div id="se-m-${m.id}" ${this.editAttr(m, m.team1Id === m.winnerId ? 1 : 2, stage)} class="se-bye" title="${escapeHTML(t.name)} lolos otomatis ke ronde berikutnya">
               ${this.renderLogoBadgeHTML(t, 'w-6 h-6 text-[10px]')}
               <span class="sw-name">${escapeHTML(t.name)}</span>
               <em>BYE</em>
@@ -3229,7 +3339,7 @@
           if (m.dead) return '<div class="se-slot"></div>';
           if (m.solo) {
             const t = this.getParticipantById(m.winnerId);
-            return `<div class="se-slot"><div id="se-m-${m.id}" class="se-bye" title="Lolos otomatis ke ronde berikutnya (BYE)">
+            return `<div class="se-slot"><div id="se-m-${m.id}" ${t ? this.editAttr(m, m.team1Id === m.winnerId ? 1 : 2, 'main') : ''} class="se-bye" title="Lolos otomatis ke ronde berikutnya (BYE)">
               ${t ? this.renderLogoBadgeHTML(t, 'w-6 h-6 text-[10px]') : ''}
               <span class="sw-name ${t ? '' : 'italic opacity-70'}">${escapeHTML(t ? t.name : (m.soloHint || 'Menunggu tim'))}</span>
               <em>BYE</em>
@@ -3399,7 +3509,7 @@
             </div>
 
             <div class="space-y-1.5">
-              <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl ${w1 ? 'bg-amber-400/15 text-amber-700 dark:text-amber-300 font-extrabold ring-1 ring-amber-400/40' : 'bg-blue-500/[0.04]'}">
+              <div ${this.editAttr(m, 1, stage)} class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl ${w1 ? 'bg-amber-400/15 text-amber-700 dark:text-amber-300 font-extrabold ring-1 ring-amber-400/40' : 'bg-blue-500/[0.04]'}">
                 <div class="flex items-center gap-2 min-w-0">
                   ${this.renderLogoBadgeHTML(t1, 'w-6 h-6 text-[10px]')}
                   <span class="text-xs truncate ${!t1 && hints?.[1] ? 'italic opacity-70' : ''}">${escapeHTML(t1?.name || hints?.[1] || 'TBD')}</span>${byeIds && m.round === 2 && byeIds.has(m.team1Id) ? '<span class="sw-float">BYE</span>' : ''}
@@ -3407,7 +3517,7 @@
                 <span class="font-mono text-xs font-extrabold">${m.score1 !== null && m.score1 !== undefined ? m.score1 : '-'}</span>
               </div>
 
-              <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl ${w2 ? 'bg-amber-400/15 text-amber-700 dark:text-amber-300 font-extrabold ring-1 ring-amber-400/40' : 'bg-blue-500/[0.04]'}">
+              <div ${this.editAttr(m, 2, stage)} class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl ${w2 ? 'bg-amber-400/15 text-amber-700 dark:text-amber-300 font-extrabold ring-1 ring-amber-400/40' : 'bg-blue-500/[0.04]'}">
                 <div class="flex items-center gap-2 min-w-0">
                   ${this.renderLogoBadgeHTML(t2, 'w-6 h-6 text-[10px]')}
                   <span class="text-xs truncate ${!t2 && !m.isBye && hints?.[2] ? 'italic opacity-70' : ''}">${escapeHTML(m.isBye ? 'BYE' : (t2?.name || hints?.[2] || 'TBD'))}</span>${byeIds && m.round === 2 && byeIds.has(m.team2Id) ? '<span class="sw-float">BYE</span>' : ''}
@@ -3591,6 +3701,14 @@
           </button>
         `);
 
+        buttons.push(`
+          <button type="button" onclick="app.toggleEditMode()" title="Tukar posisi tim secara manual"
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition ${this.editMode ? 'bg-amber-400 text-slate-950 border-amber-400' : 'bg-white/80 dark:bg-white/[0.04] hover:bg-white dark:hover:bg-white/10 border-blue-200/80 dark:border-blue-400/15'}">
+            <i data-lucide="move" class="w-3.5 h-3.5 ${this.editMode ? '' : 'text-amber-400'}"></i>
+            <span>${this.editMode ? 'Selesai Edit' : 'Edit Posisi'}</span>
+          </button>
+        `);
+
         if (isSwiss) {
           const curMatches = this.state.matches.filter(m => m.round === this.state.currentRound);
           const allDone = curMatches.length > 0 && curMatches.every(m => m.completed);
@@ -3631,14 +3749,6 @@
               class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-400/15 hover:bg-amber-400/25 text-amber-700 dark:text-amber-300 border border-amber-400/30 transition">
               <i data-lucide="crown" class="w-3.5 h-3.5"></i>
               <span>Playoff</span>
-            </button>
-          `);
-        } else if (this.state.format === 'group_stage') {
-          buttons.push(`
-            <button type="button" onclick="app.openPlayoffModal()"
-              class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-amber-400/15 hover:bg-amber-400/25 text-amber-700 dark:text-amber-300 border border-amber-400/30 transition">
-              <i data-lucide="crown" class="w-3.5 h-3.5"></i>
-              <span>Buat Playoff</span>
             </button>
           `);
         }
@@ -3698,10 +3808,6 @@
 
           const bSwiss = document.getElementById('stage-btn-swiss');
           const bPlayoff = document.getElementById('stage-btn-playoff');
-          if (bSwiss) {
-            const stageLabel = this.state.format === 'group_stage' ? 'Group Stage' : 'Main Stage';
-            bSwiss.querySelector('span').textContent = stageLabel;
-          }
           if (bSwiss && bPlayoff) {
             const onPlayoff = this.activeStage === 'playoff';
             bSwiss.className = `inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${!onPlayoff ? 'bg-amber-400 text-slate-950' : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10'}`;
@@ -4032,6 +4138,12 @@
     window.app = app;
     document.addEventListener('DOMContentLoaded', () => app.init());
     window.addEventListener('resize', () => app.drawSeConnectors());
+    document.addEventListener('click', (e) => {
+      if (!app.editMode || !e.target.closest('#view-matches')) return;
+      e.preventDefault(); e.stopPropagation();
+      const el = e.target.closest('[data-edit]');
+      if (el) app.onEditSlotClick(el);
+    }, true);
   </script>
 </body>
 </html>
